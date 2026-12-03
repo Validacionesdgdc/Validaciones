@@ -6,7 +6,7 @@
 <title>Validaciones · DGDC</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
 <meta name="theme-color" content="#1e3a5f">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -275,7 +275,7 @@ function bloqueo(err){
     </div></div></div>`;
   setTimeout(()=>$('pinIn')&&$('pinIn').focus(),50);
 }
-async function entrar(){ const p=$('pinIn').value.trim(); if(!p) return; PIN=p; $('modal').innerHTML=''; try{ await cargar(); try{localStorage.setItem('pin',p);}catch(e){} toast('Acceso correcto'); }catch(e){} }
+async function entrar(){ const p=$('pinIn').value.trim(); if(!p) return; PIN=p; $('modal').innerHTML=''; try{ await cargar(); try{localStorage.setItem('pin',p);}catch(e){} toast('Acceso correcto'); irHash(); }catch(e){} }
 function salir(){ olvidarPin(); S.sols=[]; bloqueo(); }
 async function nuevoPin(){ const p=$('pinNew').value.trim(); await api('cambiarPin',p); PIN=p; try{localStorage.setItem('pin',p);}catch(e){} $('pinNew').value=''; toast('PIN actualizado'); }
 
@@ -301,7 +301,7 @@ async function cargar(aviso){
   const d = await api('getTodo');
   S.sols=d.solicitudes; S.hist=d.historial; S.meta=d;
   $('userMail').textContent = d.correoAvisos || 'DGDC';
-  render(); if(aviso) toast('Información actualizada');
+  render(); actualizarContador(); if(aviso) toast('Información actualizada');
 }
 
 function render(){
@@ -472,6 +472,20 @@ function vAjustes(){
       Semáforo: ${EST.map(badge).join(' ')}</div></div>
   </div>`;
 }
+/* ================= Rutas (#panel, #prioritarias, #s/ID) y contador del ícono ================= */
+function irHash(hash){
+  hash = hash || location.hash; if(!hash || !S.sols.length) return;
+  if(hash.indexOf('#s/')===0){ const id=decodeURIComponent(hash.slice(3)); if(sol(id)) ir('detalle',id); }
+  else { const v=hash.slice(1); if(['panel','solicitudes','prioritarias','reportes','ajustes'].includes(v)) ir(v); }
+  history.replaceState(null,'',location.pathname);
+}
+window.addEventListener('hashchange',()=>irHash());
+if('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e=>{ if(e.data && e.data.ir!==undefined){ cargar().then(()=>irHash(e.data.ir)).catch(()=>{}); } });
+function actualizarContador(){
+  try{ const n=S.sols.filter(s=>s.prioritaria).length;
+    if('setAppBadge' in navigator){ n ? navigator.setAppBadge(n) : navigator.clearAppBadge(); } }catch(e){}
+}
+
 /* ================= Notificaciones push ================= */
 let swReg=null, messaging=null;
 const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
@@ -483,7 +497,7 @@ async function initPush(){
     if(window.firebase && await Promise.resolve(firebase.messaging.isSupported())){
       firebase.initializeApp(CONFIG.firebase);
       messaging = firebase.messaging();
-      messaging.onMessage(p => { const n=p.notification||{}; toast((n.title?n.title+': ':'')+(n.body||'')); });
+      messaging.onMessage(p => { const d=p.data||{}; toast((d.title?d.title+' — ':'')+String(d.body||'').split('\n')[0]); });
     }
   }catch(e){ console.warn('Push no disponible', e); }
 }
@@ -620,7 +634,7 @@ document.addEventListener('keydown',e=>{ if(e.key==='Escape') cerrar(); });
 /* ================= Inicio ================= */
 $('view').innerHTML = '<div class="grid kpis">'+'<div class="sk" style="height:110px"></div>'.repeat(6)+'</div><div class="sk" style="height:300px;margin-top:16px"></div>';
 initPush();
-if(PIN) cargar().catch(()=>{}); else bloqueo();
+if(PIN) cargar().then(()=>irHash()).catch(()=>{}); else bloqueo();
 </script>
 </body>
 </html>
