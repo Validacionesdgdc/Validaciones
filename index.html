@@ -171,6 +171,10 @@ main{flex:1;margin-left:248px;min-width:0}
 @keyframes sk{to{background-position:-200% 0}}
 @keyframes fade{from{opacity:0}}@keyframes up{from{opacity:0;transform:translateY(8px)}}
 
+/* ---------- Sin conexión ---------- */
+.offline-bar{display:flex;gap:12px;align-items:center;padding:12px 14px;margin-bottom:14px;border-radius:12px;background:var(--am-bg);color:var(--am-tx);font-size:13px;animation:up .3s}
+.offline-bar .ti{font-size:22px}
+
 /* ---------- Candado ---------- */
 #lock .ov{background:var(--bg);z-index:80}
 .lock-box{width:100%;max-width:340px;text-align:center;display:grid;gap:14px;justify-items:center}
@@ -254,6 +258,14 @@ const kb = n => n>1048576 ? (n/1048576).toFixed(1)+' MB' : Math.max(1,Math.round
 const envios = id => S.hist.filter(h => h.ID===id && h.Tipo==='estatus' && h.Estatus==='En revisión').length;
 const tuvoObs = id => S.hist.some(h => h.ID===id && h.Tipo==='estatus' && h.Estatus==='Con observaciones');
 const sol = id => S.sols.find(s => s.ID===id);
+const diasPara = iso => { const h=new Date(); h.setHours(12,0,0,0); const d=new Date(iso10(iso)+'T12:00:00'); return Math.round((d-h)/864e5); };
+function venceTag(s){
+  if(!s.FechaLimite || s.Estatus==='Validado') return '';
+  const d=diasPara(s.FechaLimite);
+  if(d<0) return ` &nbsp;<span class="prio-tag"><i class="ti ti-flag"></i>Vencida</span>`;
+  if(d<=3) return ` &nbsp;<span class="prio-tag" style="color:var(--am)"><i class="ti ti-flag"></i>${d===0?'Vence hoy':d===1?'Vence mañana':'Vence en '+d+' días'}</span>`;
+  return '';
+}
 
 function toast(msg, err){ const t=document.createElement('div'); t.className='toast'+(err?' err':''); t.innerHTML=`<i class="ti ${err?'ti-alert-circle':'ti-check'}"></i>${esc(msg)}`; $('toasts').appendChild(t); setTimeout(()=>t.remove(),3200); }
 let pend=0; function bar(on){ pend+=on?1:-1; $('bar').style.width = pend>0?'70%':'100%'; if(pend<=0) setTimeout(()=>{ if(pend<=0) $('bar').style.width='0'; },300); }
@@ -269,8 +281,10 @@ async function api(fn, ...args){
   }catch(e){
     bar(false);
     const m = (e && e.message) || 'Error de conexión';
+    e.red = /Failed to fetch|Load failed|NetworkError|JSON|network/i.test(m) || !navigator.onLine;
     if(/PIN|intentos/.test(m)){ olvidarPin(); bloqueo(m); }
-    else toast(/Failed to fetch|Load failed|JSON/.test(m) ? 'No hay conexión con el servidor' : m, true);
+    else if(e.red){ if(fn!=='getTodo') toast('Sin conexión. Intenta de nuevo cuando tengas internet.', true); }
+    else toast(m, true);
     throw e;
   }
 }
@@ -395,12 +409,12 @@ function toggleTheme(){ setTheme(document.documentElement.dataset.theme==='dark'
 try{ const t=localStorage.getItem('tema'); if(t) setTheme(t); }catch(e){}
 
 /* ================= Navegación ================= */
-const NAV = [['panel','ti-layout-dashboard','Panel'],['solicitudes','ti-files','Solicitudes'],['prioritarias','ti-flame','Prioritarias'],['reportes','ti-chart-bar','Reportes'],['ajustes','ti-settings','Ajustes']];
+const NAV = [['panel','ti-layout-dashboard','Panel'],['solicitudes','ti-files','Solicitudes'],['calendario','ti-calendar-event','Calendario'],['prioritarias','ti-flame','Prioritarias'],['reportes','ti-chart-bar','Reportes'],['ajustes','ti-settings','Ajustes']];
 function pintarNav(){
   const np = S.sols.filter(s=>s.prioritaria).length;
   const v = S.view==='detalle' ? 'solicitudes' : S.view;
   const item = ([k,ic,lb]) => `<a href="#" class="${v===k?'on':''}" onclick="ir('${k}');return false"><i class="ti ${ic}"></i>${lb}${k==='prioritarias'&&np?`<span class="cnt">${np}</span>`:''}</a>`;
-  $('nav').innerHTML = '<div class="nav-lbl">General</div>' + NAV.slice(0,4).map(item).join('') + '<div class="nav-lbl">Sistema</div>' + item(NAV[4]);
+  $('nav').innerHTML = '<div class="nav-lbl">General</div>' + NAV.slice(0,5).map(item).join('') + '<div class="nav-lbl">Sistema</div>' + item(NAV[5]);
   $('bnav').innerHTML = NAV.map(item).join('');
 }
 function ir(v, id){ S.view=v; S.id=id||null; if(v==='detalle') S.tab='seg'; render(); window.scrollTo(0,0); }
@@ -408,18 +422,30 @@ function globalSearch(q){ S.f.q=q; if(S.view!=='solicitudes'){ S.view='solicitud
 
 /* ================= Carga ================= */
 async function cargar(aviso){
-  const d = await api('getTodo');
+  let d;
+  try{
+    d = await api('getTodo');
+    S.offline=false;
+    try{ localStorage.setItem('cacheTodo', JSON.stringify({t:Date.now(), d})); }catch(e){}
+  }catch(e){
+    let c=null; try{ c=JSON.parse(localStorage.getItem('cacheTodo')||'null'); }catch(x){}
+    if(!e.red || !c) throw e;
+    d=c.d; S.offline=true; S.offlineT=c.t; aviso=false;
+  }
   S.sols=d.solicitudes; S.hist=d.historial; S.meta=d;
   $('userMail').textContent = d.correoAvisos || 'DGDC';
   render(); actualizarContador(); if(aviso) toast('Información actualizada');
+  if(S.offline) toast('Sin conexión · mostrando datos guardados', true);
 }
 
 function render(){
   S.charts.forEach(c=>c.destroy()); S.charts=[];
   pintarNav();
-  const T = {panel:['Panel','Resumen general'],solicitudes:['Solicitudes','Todas las solicitudes'],prioritarias:['Prioritarias',`Más de ${S.meta.diasPrioritaria||3} días sin movimiento`],reportes:['Reportes','Indicadores y estadísticas'],ajustes:['Ajustes','Configuración del sistema'],detalle:['Detalle','Solicitudes']};
+  const T = {panel:['Panel','Resumen general'],solicitudes:['Solicitudes','Todas las solicitudes'],prioritarias:['Prioritarias',`Más de ${S.meta.diasPrioritaria||3} días sin movimiento`],reportes:['Reportes','Indicadores y estadísticas'],ajustes:['Ajustes','Configuración del sistema'],detalle:['Detalle','Solicitudes'],calendario:['Calendario','Fechas y vencimientos']};
   $('title').textContent=T[S.view][0]; $('crumb').textContent=T[S.view][1];
-  ({panel:vPanel,solicitudes:vLista,prioritarias:vPrio,reportes:vReportes,ajustes:vAjustes,detalle:vDetalle})[S.view]();
+  const vistas={panel:vPanel,solicitudes:vLista,prioritarias:vPrio,reportes:vReportes,ajustes:vAjustes,detalle:vDetalle,calendario:window.vCalendario};
+  (vistas[S.view]||vPanel)();
+  if(S.offline) $('view').insertAdjacentHTML('afterbegin', `<div class="offline-bar"><i class="ti ti-wifi-off"></i><div class="grow"><b>Sin conexión</b> · Mostrando la información guardada el ${fmtH(new Date(S.offlineT).toISOString())}. Los cambios se podrán hacer cuando vuelva el internet.</div><button class="btn btn-s btn-sm" onclick="cargar(true)">Reintentar</button></div>`);
 }
 
 /* ================= Panel ================= */
@@ -498,7 +524,7 @@ function pintarTabla(base){
   <div class="card tbl-wrap"><table class="tbl"><thead><tr>
     <th onclick="ordenar('nom')">Material</th><th>Tipo</th><th>Área</th><th onclick="ordenar('rec')">Recepción</th><th onclick="ordenar('dias')">Sin mov.</th><th>Envíos</th><th>Estatus</th></tr></thead><tbody>
     ${r.map(s=>`<tr onclick="ir('detalle','${s.ID}')">
-      <td><div class="nm">${esc(s.Nombre)}</div><div class="id">${s.ID}${s.prioritaria?` &nbsp;<span class="prio-tag"><i class="ti ti-flame"></i>Prioritaria</span>`:''}</div></td>
+      <td><div class="nm">${esc(s.Nombre)}</div><div class="id">${s.ID}${s.prioritaria?` &nbsp;<span class="prio-tag"><i class="ti ti-flame"></i>Prioritaria</span>`:''}${venceTag(s)}</div></td>
       <td>${esc(s.Tipo)}</td><td>${esc(s.Area)||'—'}</td><td>${fmt(s.FechaRecepcion)}</td>
       <td>${s.Estatus==='Validado'?'—':s.diasSinMovimiento+' d'}</td><td>${envios(s.ID)}</td><td>${badge(s.Estatus)}</td></tr>`).join('')}
   </tbody></table></div>
@@ -532,6 +558,7 @@ function vReportes(){
     return {a,t:g.length,act:g.filter(x=>x.Estatus!=='Validado').length,v:v.length,p:v.length?(v.reduce((q,x)=>q+dias(x.FechaRecepcion,x.FechaEntrega),0)/v.length).toFixed(1):'—'}; }).sort((a,b)=>b.t-a.t);
   const k=(ic,num,lb,sub)=>`<div class="card kpi" style="cursor:default"><div class="ic" style="background:var(--brand-soft);color:var(--brand)"><i class="ti ${ic}"></i></div><b>${num}</b><span>${lb}</span>${sub?`<span class="muted" style="font-size:11.5px">${sub}</span>`:''}</div>`;
   $('view').innerHTML = `
+  ${window.tarjetaReportePDF ? tarjetaReportePDF() : ''}
   <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
     ${k('ti-files',s.length,'Solicitudes totales')}
     ${k('ti-hourglass',prom+(prom==='—'?'':' días'),'Tiempo promedio de validación','De recepción a entrega')}
@@ -662,6 +689,10 @@ function vDetalle(){
     <h2>${esc(s.Nombre)}</h2><div class="muted" style="margin-top:4px">${esc(s.Tipo)} · ${esc(s.Area)||'Sin área'} · Responsable: ${esc(s.Responsable)||'—'}</div>
     <div style="margin-top:8px;display:flex;gap:8px;align-items:center">${badge(s.Estatus)}${s.prioritaria?`<span class="prio-tag"><i class="ti ti-flame"></i>Prioritaria · ${s.diasSinMovimiento} días sin movimiento</span>`:''}</div></div>
     <div style="display:flex;gap:8px"><button class="btn btn-s" onclick="abrirForm('${s.ID}')"><i class="ti ti-edit"></i>Editar</button><button class="btn btn-d" onclick="confirmarEliminar('${s.ID}')"><i class="ti ti-trash"></i></button></div></div>
+  ${s.FechaLimite ? (()=>{ const d=diasPara(s.FechaLimite), venc=s.Estatus!=='Validado'&&d<0, cerca=s.Estatus!=='Validado'&&d>=0&&d<=3;
+      const col=venc?'var(--ro)':cerca?'var(--am)':'var(--brand)';
+      const txt=s.Estatus==='Validado'?'Entregada':d<0?'Venció hace '+(-d)+' día'+(d===-1?'':'s'):d===0?'Vence hoy':d===1?'Vence mañana':'Faltan '+d+' días';
+      return `<div class="card" style="margin-bottom:14px;padding:14px 16px;display:flex;gap:12px;align-items:center;border-color:${col}"><div style="width:40px;height:40px;border-radius:11px;display:grid;place-items:center;background:color-mix(in srgb,${col} 14%,transparent);color:${col}"><i class="ti ti-flag"></i></div><div class="grow"><div class="muted">Fecha límite de entrega</div><b>${fmt(s.FechaLimite)}</b></div><span style="font-weight:600;color:${col}">${txt}</span></div>`; })() : ''}
   <div class="card"><div class="stepper">${pasos.map((p,i)=>step(p,i)+(i<2?`<div class="ln ${i<pos||s.Estatus==='Validado'?'done':''}"></div>`:'')).join('')}</div></div>
   <div class="grid facts" style="margin-top:14px">
     <div class="card fact"><small>Recepción</small><b>${fmt(s.FechaRecepcion)}</b></div>
@@ -683,7 +714,7 @@ function vDetalle(){
     <div class="st-btns">${EST.map(e=>`<button class="st-btn ${e===s.Estatus?'cur':''}" style="color:${C[e]}" onclick="cambiar('${e}')"><i class="ti ${IC[e]}" style="font-size:22px"></i><span style="color:var(--tx)">${e}</span></button>`).join('')}</div>
     <button class="btn btn-s" style="margin-top:10px" onclick="comentar()"><i class="ti ti-message-plus"></i>Solo agregar comentario</button>`;
   if(S.tab==='hist') $('tabc').innerHTML = h.length ? '<div class="feed">'+h.map(x=>`<div class="feed-i"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="muted">${fmtH(x.Fecha)}</span>${badge(x.Estatus)}</div><div style="margin-top:4px">${esc(x.Comentario)}</div></div>`).join('')+'</div>' : vacio('ti-history','Sin movimientos.');
-  if(S.tab==='arch'){ $('tabc').innerHTML = `<div class="drop" id="drop" onclick="$('fin').click()"><i class="ti ti-cloud-upload" style="font-size:30px"></i><div style="margin-top:6px;font-weight:500">Arrastra archivos aquí o da clic para seleccionar</div><div class="muted">PDF, imágenes o documentos · máx. 25 MB por archivo</div></div>
+  if(S.tab==='arch'){ $('tabc').innerHTML = `<button class="btn btn-p" style="width:100%;justify-content:center;padding:14px;margin-bottom:12px;font-size:15px" onclick="abrirEscaner('${s.ID}')"><i class="ti ti-scan"></i>Escanear documento</button><div class="drop" id="drop" onclick="$('fin').click()"><i class="ti ti-cloud-upload" style="font-size:30px"></i><div style="margin-top:6px;font-weight:500">Arrastra archivos aquí o da clic para seleccionar</div><div class="muted">PDF, imágenes o documentos · máx. 25 MB por archivo</div></div>
       <input type="file" id="fin" multiple style="display:none" onchange="subir(this.files)"><div id="flist" style="margin-top:12px"><div class="sk" style="height:46px"></div></div>`;
     const d=$('drop'); ['dragenter','dragover'].forEach(ev=>d.addEventListener(ev,e=>{e.preventDefault();d.classList.add('over');}));
     ['dragleave','drop'].forEach(ev=>d.addEventListener(ev,e=>{e.preventDefault();d.classList.remove('over');}));
@@ -694,7 +725,7 @@ function vDetalle(){
 async function cargarArchivos(id){
   const a=await api('getArchivos',id); const el=$('flist'); if(!el) return;
   const ic=t=>t.includes('pdf')?'ti-file-type-pdf':t.includes('image')?'ti-photo':t.includes('sheet')||t.includes('excel')?'ti-file-spreadsheet':t.includes('word')||t.includes('document')?'ti-file-text':'ti-file';
-  el.innerHTML = a.length ? a.map(f=>`<div class="file"><div class="fi"><i class="ti ${ic(f.tipo)}"></i></div><div class="grow"><div class="ell" style="font-weight:500">${esc(f.nombre)}</div><div class="muted">${kb(f.tamano)} · ${fmtH(f.fecha)}</div></div><a class="btn btn-s btn-sm" href="${f.url}" target="_blank"><i class="ti ti-external-link"></i>Abrir</a></div>`).join('') : vacio('ti-paperclip','Sin archivos adjuntos.');
+  el.innerHTML = a.length ? a.map(f=>`<div class="file" style="cursor:pointer" onclick="if(!event.target.closest('a,button'))verArchivo('${f.id}','${f.url}')"><div class="fi"><i class="ti ${ic(f.tipo)}"></i></div><div class="grow"><div class="ell" style="font-weight:500">${esc(f.nombre)}</div><div class="muted">${kb(f.tamano)} · ${fmtH(f.fecha)}</div></div><button class="btn btn-p btn-sm" onclick="verArchivo('${f.id}','${f.url}')"><i class="ti ti-eye"></i>Ver</button><a class="icon-btn" style="width:32px;height:32px" href="${f.url}" target="_blank" aria-label="Abrir en Drive"><i class="ti ti-brand-google-drive"></i></a></div>`).join('') : vacio('ti-paperclip','Sin archivos adjuntos.');
 }
 
 async function subir(files){
@@ -722,6 +753,7 @@ function abrirForm(id){
       <div class="row2"><div class="fl"><label>Tipo de material</label><select id="f_Tipo">${TIPOS.map(t=>`<option ${s.Tipo===t?'selected':''}>${t}</option>`).join('')}</select></div>
         <div class="fl"><label>Área solicitante</label><input id="f_Area" list="dlAreas" value="${esc(s.Area)}" placeholder="Ej. Educación primaria"><datalist id="dlAreas">${areas.map(a=>`<option value="${esc(a)}">`).join('')}</datalist></div></div>
       <div class="row2"><div class="fl"><label>Responsable de seguimiento</label><input id="f_Responsable" value="${esc(s.Responsable)}"></div>${fecha('FechaRecepcion','Fecha de recepción')}</div>
+      <div class="row2">${fecha('FechaLimite','Fecha límite de entrega (opcional)')}<div></div></div>
       ${id ? `<div class="row2">${fecha('FechaEnvio','Envío a validación')}${fecha('FechaRespuesta','Respuesta')}</div><div class="row2">${fecha('FechaEntrega','Entrega final')}<div></div></div>`
            : `<div class="fl"><label>Nota inicial (opcional)</label><textarea id="f_Nota" rows="2" placeholder="Detalles de la solicitud"></textarea></div>`}
     </div>
@@ -731,7 +763,7 @@ function abrirForm(id){
 }
 function cerrar(){ $('modal').innerHTML=''; }
 async function guardar(id){
-  const o={ID:id}; ['Nombre','Tipo','Area','Responsable','FechaRecepcion','FechaEnvio','FechaRespuesta','FechaEntrega','Nota'].forEach(k=>{const e=$('f_'+k); if(e) o[k]=e.value.trim();});
+  const o={ID:id}; ['Nombre','Tipo','Area','Responsable','FechaRecepcion','FechaEnvio','FechaRespuesta','FechaEntrega','FechaLimite','Nota'].forEach(k=>{const e=$('f_'+k); if(e) o[k]=e.value.trim();});
   if(!o.Nombre){ toast('Escribe el nombre del material',true); return; }
   const nid=await api('guardarSolicitud',o); cerrar(); toast(id?'Cambios guardados':'Solicitud registrada');
   await cargar(); ir('detalle',nid);
@@ -746,10 +778,25 @@ async function eliminar(id){ await api('eliminarSolicitud',id); cerrar(); toast(
 
 document.addEventListener('keydown',e=>{ if(e.key==='Escape') cerrar(); });
 
+/* ================= Aviso de fallas (navegador) ================= */
+let fallasEnviadas=0;
+function reportarFalla(origen, msg, detalle){
+  if(!PIN || !navigator.onLine || fallasEnviadas>=3) return;
+  if(/Script error|ResizeObserver|Failed to fetch|Load failed|NetworkError|AbortError|NotAllowedError/i.test(String(msg))) return;
+  fallasEnviadas++;
+  fetch(CONFIG.API_URL,{method:'POST',body:JSON.stringify({pin:PIN,fn:'reportarError',args:[origen,String(msg).slice(0,300),String(detalle||'').slice(0,1500)+' | '+navigator.userAgent]})}).catch(()=>{});
+}
+window.addEventListener('error', e=>reportarFalla((e.filename||'').split('/').pop()+':'+(e.lineno||''), e.message, e.error&&e.error.stack));
+window.addEventListener('unhandledrejection', e=>{ const r=e.reason||{}; if(r.red || /PIN|intentos/.test(r.message||'')) return; reportarFalla('promesa', r.message||String(r), r.stack); });
+window.addEventListener('online', ()=>{ if(S.offline && PIN && !bloqueado) cargar(true).catch(()=>{}); });
+
 /* ================= Inicio ================= */
 $('view').innerHTML = '<div class="grid kpis">'+'<div class="sk" style="height:110px"></div>'.repeat(6)+'</div><div class="sk" style="height:300px;margin-top:16px"></div>';
 initPush();
 if(PIN) candado(true); else bloqueo();
 </script>
+<script src="calendario.js"></script>
+<script src="escaner.js"></script>
+<script src="visor.js"></script>
 </body>
 </html>

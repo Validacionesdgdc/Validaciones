@@ -1,0 +1,366 @@
+/* =====================================================================
+ * Escáner de documentos (estilo CamScanner):
+ * foto → detección automática de bordes → ajuste de esquinas con lupa →
+ * corrección de perspectiva → filtros → varias páginas → PDF → subir.
+ * Todo se procesa en el celular; no usa servicios externos.
+ * ===================================================================== */
+
+document.head.insertAdjacentHTML('beforeend', `<style>
+#scan{position:fixed;inset:0;z-index:90;background:#0b0d10;color:#f3f4f6;display:flex;flex-direction:column;animation:fade .2s}
+#scan .sc-top{display:flex;align-items:center;gap:10px;padding:calc(12px + env(safe-area-inset-top)) 14px 12px;border-bottom:1px solid #1f242c}
+#scan .sc-top h3{flex:1;font-size:16px;font-weight:600;text-align:center}
+#scan .sc-x{width:40px;height:40px;border-radius:10px;border:0;background:#1a1f27;color:#e5e7eb;display:grid;place-items:center}
+#scan .sc-x .ti{font-size:20px}
+#scan .sc-main{flex:1;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:16px}
+#scan .sc-bar{display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap;padding:14px 14px calc(14px + env(safe-area-inset-bottom));border-top:1px solid #1f242c;background:#0f1217}
+#scan .sc-btn{display:inline-flex;align-items:center;gap:7px;border:1px solid #2a313b;background:#161b22;color:#e5e7eb;border-radius:12px;padding:11px 15px;font-size:14px;font-weight:500}
+#scan .sc-btn .ti{font-size:19px}
+#scan .sc-btn.p{background:#2563eb;border-color:#2563eb;color:#fff}
+#scan .sc-btn.g{background:linear-gradient(135deg,#d4af5f,#b8892f);border-color:transparent;color:#1a1305}
+#scan .sc-hint{color:#9aa3af;font-size:13px;text-align:center;max-width:320px;line-height:1.6}
+.sc-shutter{width:84px;height:84px;border-radius:50%;border:4px solid #fff;background:transparent;display:grid;place-items:center;transition:transform .15s}
+.sc-shutter:active{transform:scale(.93)}
+.sc-shutter span{width:66px;height:66px;border-radius:50%;background:#fff}
+.sc-stage{position:relative;touch-action:none;user-select:none;-webkit-user-select:none}
+.sc-stage canvas{display:block;border-radius:6px;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.sc-stage svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.sc-loupe{position:absolute;width:112px;height:112px;border-radius:50%;border:3px solid #fff;box-shadow:0 8px 30px rgba(0,0,0,.6);pointer-events:none;display:none;overflow:hidden;background:#000}
+.sc-loupe canvas{width:100%;height:100%;box-shadow:none;border-radius:0}
+.sc-filtros{display:flex;gap:10px;overflow-x:auto;padding:2px}
+.sc-f{flex:0 0 auto;width:74px;text-align:center;font-size:11.5px;color:#9aa3af;border:0;background:none}
+.sc-f img{width:74px;height:96px;object-fit:cover;border-radius:9px;border:2px solid transparent;display:block;margin-bottom:5px;background:#1a1f27}
+.sc-f.on{color:#fff;font-weight:600}.sc-f.on img{border-color:#3b82f6}
+.sc-pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:14px;width:100%;max-width:720px;align-self:flex-start;overflow-y:auto;max-height:100%;padding:4px}
+.sc-pg{position:relative;background:#161b22;border-radius:12px;padding:8px;animation:calUp .35s both}
+.sc-pg img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:7px;display:block;background:#fff}
+.sc-pg .n{position:absolute;top:12px;left:12px;background:rgba(0,0,0,.7);color:#fff;font-size:11px;font-weight:600;border-radius:8px;padding:2px 8px}
+.sc-pg .acc{display:flex;justify-content:space-between;margin-top:6px}
+.sc-pg .acc button{border:0;background:#222832;color:#d1d5db;border-radius:8px;width:32px;height:30px;display:grid;place-items:center}
+.sc-pg .acc button.del{color:#f87171}
+.sc-busy{position:absolute;inset:0;background:rgba(11,13,16,.82);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;z-index:5;font-size:14px;color:#d1d5db}
+.sc-spin{width:42px;height:42px;border-radius:50%;border:3px solid #2a313b;border-top-color:#3b82f6;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.sc-name{background:#161b22;border:1px solid #2a313b;color:#f3f4f6;border-radius:10px;padding:10px 12px;font-size:14px;min-width:0;flex:1;max-width:320px}
+</style>`);
+
+const ESC = { sol: null, pages: [], src: null, quad: null, filtro: 'mejorado', plano: null };
+
+function escHTML(titulo, main, bar, izq) {
+  let el = $('scan');
+  if (!el) { el = document.createElement('div'); el.id = 'scan'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="sc-top">${izq || `<button class="sc-x" onclick="cerrarEscaner()" aria-label="Cerrar"><i class="ti ti-x"></i></button>`}
+    <h3>${titulo}</h3><div style="width:40px"></div></div>
+    <div class="sc-main" id="scMain">${main}</div><div class="sc-bar">${bar}</div>`;
+}
+function escOcupado(txt) {
+  const m = $('scMain'); if (!m) return;
+  const d = document.createElement('div'); d.className = 'sc-busy'; d.id = 'scBusy';
+  d.innerHTML = `<div class="sc-spin"></div><div>${txt}</div>`; m.appendChild(d);
+}
+function escLibre() { const b = $('scBusy'); if (b) b.remove(); }
+const escEspera = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));
+
+function abrirEscaner(solId) { ESC.sol = solId; ESC.pages = []; escCaptura(); }
+function cerrarEscaner() {
+  if (ESC.pages.length && !confirm('¿Salir del escáner? Se perderán las páginas escaneadas.')) return;
+  ESC.pages = []; const el = $('scan'); if (el) el.remove();
+}
+
+/* ---------- 1. Captura ---------- */
+function escCaptura() {
+  escHTML('Escanear documento', `
+    <div style="display:flex;flex-direction:column;align-items:center;gap:22px">
+      <div style="width:120px;height:150px;border:2px dashed #3b4452;border-radius:14px;display:grid;place-items:center;color:#4b5563"><i class="ti ti-file-text" style="font-size:54px"></i></div>
+      <div class="sc-hint">Coloca el documento sobre una superficie <b>oscura</b>, con buena luz y sin sombras. Después podrás ajustar los bordes.</div>
+      ${ESC.pages.length ? `<div class="sc-hint" style="color:#93c5fd">${ESC.pages.length} página${ESC.pages.length > 1 ? 's' : ''} escaneada${ESC.pages.length > 1 ? 's' : ''}</div>` : ''}
+    </div>
+    <input type="file" id="scCam" accept="image/*" capture="environment" style="display:none" onchange="escArchivo(this.files[0])">
+    <input type="file" id="scGal" accept="image/*" style="display:none" onchange="escArchivo(this.files[0])">`,
+    `<button class="sc-btn" onclick="$('scGal').click()"><i class="ti ti-photo"></i>Galería</button>
+     <button class="sc-shutter" onclick="$('scCam').click()" aria-label="Tomar foto"><span></span></button>
+     ${ESC.pages.length ? `<button class="sc-btn p" onclick="escPaginas()"><i class="ti ti-files"></i>Listo (${ESC.pages.length})</button>` : '<div style="width:104px"></div>'}`);
+}
+
+async function escArchivo(file) {
+  if (!file) return;
+  escOcupado('Detectando el documento…'); await escEspera();
+  try {
+    const img = await escCargarImagen(file);
+    const MAX = 2400, k = Math.min(1, MAX / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    ESC.src = c; ESC.quad = escDetectar(c);
+    escAjustar();
+  } catch (e) { escLibre(); toast('No se pudo leer la imagen', true); }
+}
+function escCargarImagen(file) {
+  return new Promise((ok, ko) => { const u = URL.createObjectURL(file), i = new Image(); i.onload = () => { URL.revokeObjectURL(u); ok(i); }; i.onerror = ko; i.src = u; });
+}
+
+/* ---------- Detección automática de bordes ---------- */
+/** Busca la zona clara más grande (la hoja) y toma sus 4 esquinas. Devuelve [TL, TR, BR, BL]. */
+function escDetectar(canvas) {
+  const W = 320, k = W / canvas.width, H = Math.max(1, Math.round(canvas.height * k));
+  const t = document.createElement('canvas'); t.width = W; t.height = H;
+  const tx = t.getContext('2d'); tx.drawImage(canvas, 0, 0, W, H);
+  const d = tx.getImageData(0, 0, W, H).data, n = W * H;
+  let g = new Float32Array(n);
+  for (let i = 0; i < n; i++) g[i] = d[i * 4] * .299 + d[i * 4 + 1] * .587 + d[i * 4 + 2] * .114;
+  for (let pass = 0; pass < 2; pass++) {                        // desenfoque para quitar ruido y texto
+    const o = new Float32Array(n);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let s = 0, c = 0;
+      for (let dy = -2; dy <= 2; dy++) { const yy = y + dy; if (yy < 0 || yy >= H) continue;
+        for (let dx = -2; dx <= 2; dx++) { const xx = x + dx; if (xx < 0 || xx >= W) continue; s += g[yy * W + xx]; c++; } }
+      o[y * W + x] = s / c;
+    }
+    g = o;
+  }
+  // Umbral de Otsu
+  const hist = new Array(256).fill(0); for (let i = 0; i < n; i++) hist[g[i] | 0]++;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sB = 0, wB = 0, best = 0, thr = 128;
+  for (let i = 0; i < 256; i++) { wB += hist[i]; if (!wB) continue; const wF = n - wB; if (!wF) break;
+    sB += i * hist[i]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF); if (v > best) { best = v; thr = i; } }
+  // Componente clara más grande
+  const lab = new Int32Array(n), pila = new Int32Array(n);
+  let mejor = -1, mejorArea = 0, id = 0;
+  for (let i = 0; i < n; i++) {
+    if (lab[i] || g[i] <= thr) continue;
+    id++; let top = 0, area = 0; pila[top++] = i; lab[i] = id;
+    while (top) { const p = pila[--top]; area++; const x = p % W, y = (p / W) | 0;
+      if (x > 0 && !lab[p - 1] && g[p - 1] > thr) { lab[p - 1] = id; pila[top++] = p - 1; }
+      if (x < W - 1 && !lab[p + 1] && g[p + 1] > thr) { lab[p + 1] = id; pila[top++] = p + 1; }
+      if (y > 0 && !lab[p - W] && g[p - W] > thr) { lab[p - W] = id; pila[top++] = p - W; }
+      if (y < H - 1 && !lab[p + W] && g[p + W] > thr) { lab[p + W] = id; pila[top++] = p + W; } }
+    if (area > mejorArea) { mejorArea = area; mejor = id; }
+  }
+  const frac = mejorArea / n;
+  if (mejor < 0 || frac < .12 || frac > .96) return escCuadroDefecto(canvas);
+  let tl = [0, 0, 1e9], tr = [0, 0, -1e9], br = [0, 0, -1e9], bl = [0, 0, 1e9];
+  for (let i = 0; i < n; i++) { if (lab[i] !== mejor) continue; const x = i % W, y = (i / W) | 0;
+    if (x + y < tl[2]) tl = [x, y, x + y]; if (x + y > br[2]) br = [x, y, x + y];
+    if (x - y > tr[2]) tr = [x, y, x - y]; if (x - y < bl[2]) bl = [x, y, x - y]; }
+  const q = [tl, tr, br, bl].map(p => [Math.min(canvas.width, Math.max(0, (p[0] + .5) / k)), Math.min(canvas.height, Math.max(0, (p[1] + .5) / k))]);
+  return escArea(q) / (canvas.width * canvas.height) < .08 ? escCuadroDefecto(canvas) : q;
+}
+function escCuadroDefecto(c) { const mx = c.width * .07, my = c.height * .07; return [[mx, my], [c.width - mx, my], [c.width - mx, c.height - my], [mx, c.height - my]]; }
+function escArea(q) { let a = 0; for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; a += q[i][0] * q[j][1] - q[j][0] * q[i][1]; } return Math.abs(a) / 2; }
+
+/* ---------- 2. Ajustar esquinas ---------- */
+function escAjustar() {
+  escHTML('Ajusta los bordes', `
+    <div class="sc-stage" id="scStage"><canvas id="scCanvas"></canvas><svg id="scSvg"></svg><div class="sc-loupe" id="scLoupe"><canvas id="scLoupeC" width="224" height="224"></canvas></div></div>`,
+    `<button class="sc-btn" onclick="escRotar()"><i class="ti ti-rotate-clockwise"></i>Girar</button>
+     <button class="sc-btn" onclick="ESC.quad=escDetectar(ESC.src);escDibujarQuad()"><i class="ti ti-scan"></i>Auto</button>
+     <button class="sc-btn" onclick="ESC.quad=[[0,0],[ESC.src.width,0],[ESC.src.width,ESC.src.height],[0,ESC.src.height]];escDibujarQuad()"><i class="ti ti-maximize"></i>Todo</button>
+     <button class="sc-btn p" onclick="escRecortar()">Siguiente<i class="ti ti-arrow-right"></i></button>`,
+    `<button class="sc-x" onclick="escCaptura()" aria-label="Volver"><i class="ti ti-arrow-left"></i></button>`);
+  const main = $('scMain'), c = $('scCanvas'), src = ESC.src;
+  const esc = Math.min((main.clientWidth - 32) / src.width, (main.clientHeight - 32) / src.height);
+  c.width = src.width; c.height = src.height; c.getContext('2d').drawImage(src, 0, 0);
+  c.style.width = Math.round(src.width * esc) + 'px'; c.style.height = Math.round(src.height * esc) + 'px';
+  ESC.plano = esc;
+  $('scSvg').setAttribute('viewBox', `0 0 ${src.width} ${src.height}`);
+  escDibujarQuad(); escArrastre();
+}
+function escDibujarQuad() {
+  const q = ESC.quad, r = 15 / ESC.plano, sw = 2.5 / ESC.plano, pts = q.map(p => p.join(',')).join(' ');
+  const W = ESC.src.width, H = ESC.src.height;
+  $('scSvg').innerHTML = `
+    <path d="M0 0H${W}V${H}H0Z M${q.map(p => p.join(' ')).join(' L')}Z" fill="rgba(0,0,0,.45)" fill-rule="evenodd"/>
+    <polygon points="${pts}" fill="rgba(59,130,246,.12)" stroke="#3b82f6" stroke-width="${sw}" stroke-linejoin="round"/>
+    ${q.map((p, i) => `<circle data-i="${i}" cx="${p[0]}" cy="${p[1]}" r="${r}" fill="#fff" stroke="#3b82f6" stroke-width="${sw * 1.6}" style="cursor:grab"/>`).join('')}`;
+}
+function escArrastre() {
+  const svg = $('scSvg'), loupe = $('scLoupe'), lc = $('scLoupeC').getContext('2d');
+  let activo = -1;
+  const pos = e => { const b = svg.getBoundingClientRect();
+    return [Math.min(ESC.src.width, Math.max(0, (e.clientX - b.left) / ESC.plano)), Math.min(ESC.src.height, Math.max(0, (e.clientY - b.top) / ESC.plano))]; };
+  const lupa = (p, e) => {
+    const b = svg.getBoundingClientRect(); loupe.style.display = 'block';
+    const lx = e.clientX - b.left, ly = e.clientY - b.top;
+    loupe.style.left = (lx - 56) + 'px'; loupe.style.top = (ly - 150 < -40 ? ly + 40 : ly - 150) + 'px';
+    const z = 64 / ESC.plano / 2.4;       // área de origen que se amplía
+    lc.fillStyle = '#000'; lc.fillRect(0, 0, 224, 224);
+    lc.drawImage(ESC.src, p[0] - z, p[1] - z, z * 2, z * 2, 0, 0, 224, 224);
+    lc.strokeStyle = '#3b82f6'; lc.lineWidth = 3; lc.beginPath(); lc.moveTo(112, 92); lc.lineTo(112, 132); lc.moveTo(92, 112); lc.lineTo(132, 112); lc.stroke();
+  };
+  svg.addEventListener('pointerdown', e => {
+    const p = pos(e); let min = 1e9;
+    ESC.quad.forEach((q, i) => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < min) { min = d; activo = i; } });
+    if (min > 60 / ESC.plano) { activo = -1; return; }
+    svg.setPointerCapture(e.pointerId); e.preventDefault(); lupa(ESC.quad[activo], e);
+  });
+  svg.addEventListener('pointermove', e => { if (activo < 0) return; const p = pos(e); ESC.quad[activo] = p; escDibujarQuad(); lupa(p, e); });
+  const fin = () => { activo = -1; loupe.style.display = 'none'; };
+  svg.addEventListener('pointerup', fin); svg.addEventListener('pointercancel', fin);
+}
+function escRotar() {
+  const s = ESC.src, c = document.createElement('canvas'); c.width = s.height; c.height = s.width;
+  const x = c.getContext('2d'); x.translate(c.width, 0); x.rotate(Math.PI / 2); x.drawImage(s, 0, 0);
+  ESC.quad = ESC.quad.map(p => [s.height - p[1], p[0]]);
+  ESC.quad = [ESC.quad[3], ESC.quad[0], ESC.quad[1], ESC.quad[2]];   // mantener el orden TL, TR, BR, BL
+  ESC.src = c; escAjustar();
+}
+
+/* ---------- Corrección de perspectiva ---------- */
+function escHomografia(src, dst) {
+  // Resuelve H tal que dst -> src (8 incógnitas)
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [u, v] = dst[i], [x, y] = src[i];
+    A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x);
+    A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+  }
+  for (let c = 0; c < 8; c++) {                          // eliminación gaussiana
+    let piv = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    [A[c], A[piv]] = [A[piv], A[c]]; [b[c], b[piv]] = [b[piv], b[c]];
+    for (let r = 0; r < 8; r++) { if (r === c) continue; const f = A[r][c] / A[c][c];
+      for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; }
+  }
+  return b.map((v, i) => v / A[i][i]);
+}
+function escEnderezar(src, q) {
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let W = Math.max(dist(q[0], q[1]), dist(q[3], q[2])), H = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
+  const k = Math.min(1, 2000 / Math.max(W, H)); W = Math.max(10, Math.round(W * k)); H = Math.max(10, Math.round(H * k));
+  const h = escHomografia(q, [[0, 0], [W, 0], [W, H], [0, H]]);
+  const sd = src.getContext('2d').getImageData(0, 0, src.width, src.height).data, sw = src.width, sh = src.height;
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const oc = out.getContext('2d'), od = oc.createImageData(W, H), o = od.data;
+  for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
+    const den = h[6] * u + h[7] * v + 1, x = (h[0] * u + h[1] * v + h[2]) / den, y = (h[3] * u + h[4] * v + h[5]) / den;
+    const x0 = Math.max(0, Math.min(sw - 2, x | 0)), y0 = Math.max(0, Math.min(sh - 2, y | 0)), fx = Math.min(1, Math.max(0, x - x0)), fy = Math.min(1, Math.max(0, y - y0));
+    const i00 = (y0 * sw + x0) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4, j = (v * W + u) * 4;
+    for (let c = 0; c < 3; c++) o[j + c] = (sd[i00 + c] * (1 - fx) + sd[i10 + c] * fx) * (1 - fy) + (sd[i01 + c] * (1 - fx) + sd[i11 + c] * fx) * fy;
+    o[j + 3] = 255;
+  }
+  oc.putImageData(od, 0, 0); return out;
+}
+
+/* ---------- Filtros ---------- */
+const ESC_FILTROS = { original: 'Original', mejorado: 'Mejorado', gris: 'Gris', bn: 'Blanco y negro' };
+function escFiltrar(canvas, f) {
+  const W = canvas.width, H = canvas.height, out = document.createElement('canvas'); out.width = W; out.height = H;
+  const x = out.getContext('2d'); x.drawImage(canvas, 0, 0); if (f === 'original') return out;
+  const img = x.getImageData(0, 0, W, H), d = img.data, n = W * H, L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = d[i * 4] * .299 + d[i * 4 + 1] * .587 + d[i * 4 + 2] * .114;
+  if (f === 'bn') {                                       // umbral adaptativo (Bradley): texto nítido, fondo blanco
+    const S = new Float64Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) { let fila = 0; for (let xx = 0; xx < W; xx++) { fila += L[y * W + xx]; S[(y + 1) * (W + 1) + xx + 1] = S[y * (W + 1) + xx + 1] + fila; } }
+    const r = Math.max(8, Math.round(Math.max(W, H) / 22));
+    for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
+      const x1 = Math.max(0, xx - r), x2 = Math.min(W - 1, xx + r), y1 = Math.max(0, y - r), y2 = Math.min(H - 1, y + r);
+      const cnt = (x2 - x1 + 1) * (y2 - y1 + 1), s = S[(y2 + 1) * (W + 1) + x2 + 1] - S[y1 * (W + 1) + x2 + 1] - S[(y2 + 1) * (W + 1) + x1] + S[y1 * (W + 1) + x1];
+      const i = y * W + xx, v = L[i] * cnt < s * .86 ? 20 : 255;
+      d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
+    }
+  } else {                                                // niveles automáticos: blancos limpios y contraste
+    const hist = new Uint32Array(256); for (let i = 0; i < n; i++) hist[L[i] | 0]++;
+    let lo = 0, hi = 255, acc = 0;
+    for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > n * .02) { lo = i; break; } }
+    acc = 0; for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > n * .06) { hi = i; break; } }
+    const esc = 255 / Math.max(30, hi - lo);
+    for (let i = 0; i < n; i++) {
+      if (f === 'gris') { const v = Math.max(0, Math.min(255, (L[i] - lo) * esc)); d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; }
+      else for (let c = 0; c < 3; c++) { let v = (d[i * 4 + c] - lo) * esc; v = 255 * Math.pow(Math.max(0, Math.min(255, v)) / 255, .85); d[i * 4 + c] = v; }
+    }
+  }
+  x.putImageData(img, 0, 0); return out;
+}
+function escMini(canvas, w) { const k = w / canvas.width, c = document.createElement('canvas'); c.width = w; c.height = Math.round(canvas.height * k); c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height); return c; }
+
+/* ---------- 3. Filtro y guardar página ---------- */
+async function escRecortar() {
+  escOcupado('Enderezando el documento…'); await escEspera();
+  ESC.plano2 = escEnderezar(ESC.src, ESC.quad);
+  const mini = escMini(ESC.plano2, 150);
+  ESC.minis = {}; Object.keys(ESC_FILTROS).forEach(f => ESC.minis[f] = escFiltrar(mini, f).toDataURL('image/jpeg', .8));
+  escFiltroVista();
+}
+async function escFiltroVista() {
+  escHTML('Elige un filtro', `<canvas id="scRes" style="max-width:100%;max-height:100%;border-radius:6px;box-shadow:0 10px 40px rgba(0,0,0,.5);background:#fff"></canvas>`,
+    `<div style="width:100%;display:grid;gap:12px;justify-items:center">
+      <div class="sc-filtros">${Object.keys(ESC_FILTROS).map(f => `<button class="sc-f ${ESC.filtro === f ? 'on' : ''}" onclick="ESC.filtro='${f}';escFiltroVista()"><img src="${ESC.minis[f]}" alt="">${ESC_FILTROS[f]}</button>`).join('')}</div>
+      <div style="display:flex;gap:10px"><button class="sc-btn" onclick="escAjustar()"><i class="ti ti-crop"></i>Recortar</button><button class="sc-btn p" onclick="escGuardarPagina()"><i class="ti ti-check"></i>Guardar página</button></div>
+    </div>`,
+    `<button class="sc-x" onclick="escAjustar()" aria-label="Volver"><i class="ti ti-arrow-left"></i></button>`);
+  escOcupado('Aplicando filtro…'); await escEspera();
+  ESC.final = escFiltrar(ESC.plano2, ESC.filtro);
+  const c = $('scRes'); if (!c) return;
+  c.width = ESC.final.width; c.height = ESC.final.height; c.getContext('2d').drawImage(ESC.final, 0, 0);
+  const m = $('scMain'), k = Math.min((m.clientWidth - 32) / c.width, (m.clientHeight - 32) / c.height);
+  c.style.width = Math.round(c.width * k) + 'px'; c.style.height = Math.round(c.height * k) + 'px';
+  escLibre();
+}
+async function escGuardarPagina() {
+  escOcupado('Guardando página…'); await escEspera();
+  const blob = await new Promise(r => ESC.final.toBlob(r, 'image/jpeg', .82));
+  ESC.pages.push({ blob, w: ESC.final.width, h: ESC.final.height, thumb: escMini(ESC.final, 240).toDataURL('image/jpeg', .75) });
+  ESC.src = ESC.plano2 = ESC.final = null;
+  escPaginas();
+}
+
+/* ---------- 4. Páginas y PDF ---------- */
+function escPaginas() {
+  const hoy = new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-');
+  const nombre = ESC.nombre || ('Escaneo ' + hoy);
+  escHTML(`${ESC.pages.length} página${ESC.pages.length !== 1 ? 's' : ''}`, `
+    <div class="sc-pages">${ESC.pages.map((p, i) => `<div class="sc-pg" style="animation-delay:${i * 50}ms"><img src="${p.thumb}" alt=""><span class="n">${i + 1}</span>
+      <div class="acc"><button onclick="escMoverPag(${i},-1)" aria-label="Mover a la izquierda"><i class="ti ti-chevron-left"></i></button>
+      <button class="del" onclick="escBorrarPag(${i})" aria-label="Borrar"><i class="ti ti-trash"></i></button>
+      <button onclick="escMoverPag(${i},1)" aria-label="Mover a la derecha"><i class="ti ti-chevron-right"></i></button></div></div>`).join('')}
+      <button class="sc-pg" onclick="escCaptura()" style="border:2px dashed #2a313b;background:transparent;color:#9aa3af;display:grid;place-items:center;min-height:180px"><div><i class="ti ti-camera-plus" style="font-size:30px"></i><div style="margin-top:6px;font-size:13px">Agregar página</div></div></button>
+    </div>`,
+    `<input class="sc-name" id="scNombre" value="${esc(nombre)}" oninput="ESC.nombre=this.value" aria-label="Nombre del archivo">
+     <button class="sc-btn g" onclick="escSubir()" ${ESC.pages.length ? '' : 'disabled'}><i class="ti ti-file-type-pdf"></i>Crear PDF y subir</button>`);
+}
+function escMoverPag(i, d) { const j = i + d; if (j < 0 || j >= ESC.pages.length) return; [ESC.pages[i], ESC.pages[j]] = [ESC.pages[j], ESC.pages[i]]; escPaginas(); }
+function escBorrarPag(i) { ESC.pages.splice(i, 1); ESC.pages.length ? escPaginas() : escCaptura(); }
+
+/** Crea un PDF con las páginas JPEG (sin librerías). Cada página en tamaño carta u oficio según su forma. */
+async function escCrearPDF(pages, titulo) {
+  const enc = new TextEncoder(), partes = [], offs = [];
+  let largo = 0;
+  const put = x => { const b = typeof x === 'string' ? enc.encode(x) : x; partes.push(b); largo += b.length; };
+  const obj = (num, cuerpo, stream) => { offs[num] = largo; put(`${num} 0 obj\n${cuerpo}\n`); if (stream) { put('stream\n'); put(stream); put('\nendstream\n'); } put('endobj\n'); };
+  put('%PDF-1.4\n'); put(new Uint8Array([37, 226, 227, 207, 211, 10]));
+  const n = pages.length, kids = [];
+  for (let i = 0; i < n; i++) kids.push(`${4 + i * 3} 0 R`);
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${n} >>`);
+  const t = String(titulo || 'Escaneo').replace(/[()\\]/g, '');
+  obj(3, `<< /Title (${t.replace(/[^\x20-\x7E]/g, '')}) /Producer (Validaciones DGDC) >>`);
+  for (let i = 0; i < n; i++) {
+    const p = pages[i], bytes = new Uint8Array(await p.blob.arrayBuffer());
+    const horizontal = p.w > p.h, PW = horizontal ? 792 : 612, PH = horizontal ? 612 : 792;   // carta, en puntos
+    const k = Math.min(PW / p.w, PH / p.h), dw = p.w * k, dh = p.h * k, dx = (PW - dw) / 2, dy = (PH - dh) / 2;
+    const base = 4 + i * 3, cont = enc.encode(`q ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${dx.toFixed(2)} ${dy.toFixed(2)} cm /Im0 Do Q`);
+    obj(base, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${base + 1} 0 R >> >> /Contents ${base + 2} 0 R >>`);
+    obj(base + 1, `<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>`, bytes);
+    obj(base + 2, `<< /Length ${cont.length} >>`, cont);
+  }
+  const total = 4 + n * 3, xref = largo;
+  let x = `xref\n0 ${total}\n0000000000 65535 f \n`;
+  for (let i = 1; i < total; i++) x += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+  put(x); put(`trailer\n<< /Size ${total} /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  const out = new Uint8Array(largo); let o = 0; partes.forEach(b => { out.set(b, o); o += b.length; });
+  return out;
+}
+function escBase64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+
+async function escSubir() {
+  if (!ESC.pages.length) return;
+  const nombre = (($('scNombre') && $('scNombre').value.trim()) || 'Escaneo').replace(/[\\/:*?"<>|]/g, '-');
+  escOcupado('Creando PDF…'); await escEspera();
+  try {
+    const pdf = await escCrearPDF(ESC.pages, nombre);
+    if (pdf.length > 25 * 1024 * 1024) { escLibre(); return toast('El PDF pesa más de 25 MB. Quita algunas páginas.', true); }
+    $('scBusy').lastChild.textContent = 'Subiendo PDF (' + kb(pdf.length) + ')…';
+    await api('subirArchivo', ESC.sol, nombre + '.pdf', 'application/pdf', escBase64(pdf));
+    ESC.pages = []; ESC.nombre = ''; const el = $('scan'); if (el) el.remove();
+    toast('PDF guardado: ' + nombre + '.pdf');
+    await cargar(); S.tab = 'arch'; vDetalle();
+  } catch (e) { escLibre(); }
+}
