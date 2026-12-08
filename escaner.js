@@ -582,6 +582,35 @@ function escGirarFino(cv, grados) {
 }
 
 /* =====================================================================
+ * Limpiar orillas: borra la franja de mesa/fondo que se cuela en los bordes.
+ * Desde cada orilla busca dónde empieza el papel (máx. 2.5 %) y pinta lo de antes del color del papel.
+ * ===================================================================== */
+function escLimpiarBordes(cv) {
+  const W = cv.width, H = cv.height, x = cv.getContext('2d', { willReadFrequently: true });
+  const img = x.getImageData(0, 0, W, H), d = img.data, n = W * H, L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = d[i * 4] * .299 + d[i * 4 + 1] * .587 + d[i * 4 + 2] * .114;
+  // El papel se mide localmente (la luz puede variar de un lado a otro)
+  const loc = escBlur(L, W, H, Math.max(8, Math.round(Math.max(W, H) / 25)));
+  const papel = escPercentil(L, .6);
+  const limX = Math.max(4, Math.round(W * .025)), limY = Math.max(4, Math.round(H * .025));
+  const esPapel = i => L[i] >= Math.min(papel, loc[i] * 1.05) * .8;
+  const lado = (lineas, largo, lim, idx) => {     // idx(linea, k): píxel a k pasos de la orilla
+    for (let a = 0; a < lineas; a++) {
+      let k = 0;
+      while (k < lim && !(esPapel(idx(a, k)) && esPapel(idx(a, k + 1)) && esPapel(idx(a, k + 2)) && esPapel(idx(a, k + 3)))) k++;
+      if (k === 0 || k >= lim) continue;           // ya es papel, o es contenido que llega a la orilla
+      const fuente = idx(a, k + 5);                  // +2 px de margen: borra también la transición mesa → papel
+      for (let j = 0; j < k + 2; j++) { const p = idx(a, j) * 4, f = fuente * 4; d[p] = d[f]; d[p + 1] = d[f + 1]; d[p + 2] = d[f + 2]; }
+    }
+  };
+  lado(H, W, limX, (y, k) => y * W + k);                 // izquierda
+  lado(H, W, limX, (y, k) => y * W + (W - 1 - k));       // derecha
+  lado(W, H, limY, (xx, k) => k * W + xx);               // arriba
+  lado(W, H, limY, (xx, k) => (H - 1 - k) * W + xx);     // abajo
+  x.putImageData(img, 0, 0); return cv;
+}
+
+/* =====================================================================
  * Quitar sombras e iluminación dispareja + filtros + nitidez
  * ===================================================================== */
 /** Estima cómo cae la luz sobre el papel y la empareja (también corrige el tono amarillento). */
@@ -670,6 +699,7 @@ async function escRecortar() {
   let plano = escEnderezar(ESC.src, ESC.quad);
   escAviso('Alineando el texto…'); await escEspera();
   const ang = escAnguloTexto(plano); if (ang) plano = escGirarFino(plano, ang);
+  plano = escLimpiarBordes(plano);
   escAviso('Quitando sombras…'); await escEspera();
   ESC.plano2 = plano; ESC.prep = escPreparar(plano);
   const pm = escPreparar(escMini(plano, 150));
