@@ -583,7 +583,7 @@ function vAjustes(){
   <div class="grid" style="max-width:720px">
     <div class="card"><div class="card-h"><h3><i class="ti ti-bell"></i> Notificaciones</h3></div><div class="card-b" style="display:grid;gap:12px">
       <p class="muted">Cada día a las 8:00 am se envía un resumen con las solicitudes activas y las prioritarias.</p>
-      <div class="fl"><label>Correo que recibe los avisos</label><div style="display:flex;gap:8px"><input id="mail" value="${esc(S.meta.correoAvisos)}" placeholder="nombre@correo.com"><button class="btn btn-p" onclick="guardarMail()">Guardar</button></div></div>
+      <div class="fl"><label>Correo que recibe los avisos</label><div style="display:flex;gap:8px"><input id="mail" value="${esc(S.meta.correoAvisos)}" placeholder="nombre@correo.com, otro@correo.com"><button class="btn btn-p" onclick="guardarMail()">Guardar</button></div><div style="font-size:12px;color:var(--muted,#6b7280);margin-top:6px">Para varios correos, sepáralos con coma.</div></div>
     </div></div>
     <div class="card"><div class="card-h"><h3><i class="ti ti-device-mobile"></i> Notificaciones en este dispositivo</h3></div><div class="card-b" style="display:grid;gap:12px">
       <p class="muted">Recibe un aviso cuando una solicitud se vuelva prioritaria y un resumen cada mañana. Dispositivos registrados: <b>${S.meta.pushDispositivos||0}</b></p>
